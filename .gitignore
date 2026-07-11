@@ -1,0 +1,17 @@
+.dub
+docs.json
+__dummy.html
+docs/
+/d-zlib-ng
+d-zlib-ng.so
+d-zlib-ng.dylib
+d-zlib-ng.dll
+libd-zlib-ng.a
+d-zlib-ng.a
+d-zlib-ng.lib
+d-zlib-ng-test-*
+*.exe
+*.pdb
+*.o
+*.obj
+*.lst

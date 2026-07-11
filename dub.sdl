@@ -1,0 +1,5 @@
+name "d-zlib-ng"
+description "D bindings for the zlib-ng C library."
+authors "EllipticBit" "LLC"
+copyright "Copyright © 2026, EllipticBit, LLC"
+license "BSL-1.0"
