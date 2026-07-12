@@ -15,3 +15,7 @@ d-zlib-ng-test-*
 *.o
 *.obj
 *.lst
+
+# Native build artifacts produced by buildscripts/build_zlibng.d
+/lib/
+/build/

@@ -3,3 +3,65 @@ description "D bindings for the zlib-ng C library."
 authors "EllipticBit" "LLC"
 copyright "Copyright © 2026, EllipticBit, LLC"
 license "BSL-1.0"
+targetType "sourceLibrary"
+
+sourcePaths "source"
+importPaths "source"
+
+// Build (or refresh) the native zlib-ng static library before anything else.
+// The orchestrator is a single cross-platform D script; it detects the target
+// OS/architecture, reuses a system zlib-ng when present, and otherwise builds the
+// vendored submodule with CMake into lib/<os>-<arch>/. It is a no-op when the
+// library is already up to date.
+preGenerateCommands "rdmd buildscripts/build_zlibng.d"
+
+// Link the platform/architecture-specific static library produced above.
+sourceFiles "lib/windows-x86_64/z-ng.lib" platform="windows-x86_64"
+sourceFiles "lib/windows-x86/z-ng.lib" platform="windows-x86"
+sourceFiles "lib/windows-aarch64/z-ng.lib" platform="windows-aarch64"
+sourceFiles "lib/linux-x86_64/libz-ng.a" platform="linux-x86_64"
+sourceFiles "lib/linux-x86/libz-ng.a" platform="linux-x86"
+sourceFiles "lib/linux-aarch64/libz-ng.a" platform="linux-aarch64"
+sourceFiles "lib/osx-x86_64/libz-ng.a" platform="osx-x86_64"
+sourceFiles "lib/osx-aarch64/libz-ng.a" platform="osx-aarch64"
+sourceFiles "lib/freebsd-x86_64/libz-ng.a" platform="freebsd-x86_64"
+sourceFiles "lib/freebsd-x86/libz-ng.a" platform="freebsd-x86"
+sourceFiles "lib/freebsd-aarch64/libz-ng.a" platform="freebsd-aarch64"
+
+// zlib-ng's runtime CPU-feature detection can reference the system thread
+// library on POSIX platforms. Windows uses the Win32 threading API.
+libs "pthread" platform="posix"
+
+// Runnable examples (see the examples/ directory). Each depends on this package,
+// so building an example also builds and links the native zlib-ng library.
+subPackage {
+	name "simple"
+	targetType "executable"
+	sourcePaths "examples/simple"
+	importPaths "examples/simple"
+	dependency "d-zlib-ng" version="*"
+}
+
+subPackage {
+	name "streaming"
+	targetType "executable"
+	sourcePaths "examples/streaming"
+	importPaths "examples/streaming"
+	dependency "d-zlib-ng" version="*"
+}
+
+subPackage {
+	name "gzfile"
+	targetType "executable"
+	sourcePaths "examples/gzfile"
+	importPaths "examples/gzfile"
+	dependency "d-zlib-ng" version="*"
+}
+
+subPackage {
+	name "raw-c"
+	targetType "executable"
+	sourcePaths "examples/raw_c"
+	importPaths "examples/raw_c"
+	dependency "d-zlib-ng" version="*"
+}

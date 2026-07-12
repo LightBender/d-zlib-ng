@@ -1,0 +1,18 @@
+/plan The ultimate goal of this plan is to build a zlib-ng binding for D. I have included the official zlib-ng repo as a submodule of this git repo. The first item that we need is a translation of the necessary zlib-ng header files into `.di` files for D. We are only interested in the new API, we do not need to port the legacy zlib API. The next item is to generate a D-native wrapper API for the zlib-ng interface so that D users do not need to handle all the marshalling of data types to the C-equivalents. We did something similar in the https://github.com/LightBender/d-zstandard library where we used a Result type to return results or error information, it would be useful to follow this pattern here as well. The D-native API should follow the Phobos style guide.
+
+The next item is probably the trickiest. We need to create a build script that builds the link library, but only if the library is not already available on the machine libs path. We need to support the four main platforms that D supports (Windows, Linux, MacOS, FreeBSD), and the three architectures (x86, x64, and arm64 where possible which will require cross-compiler support to be detected). Furthermore this script must detect when the library has already been built and not rebuild it, but it must also detect that a new version of the zlib-ng repo or d-zlib-ng repo has been pulled and rebuild when those conditions are met. In the d-zstandard library we did this with a .build-stamp file and that works well. These scripts will need to be integrated into the dub.sdl file and along with the correct library path references for the linker for each platform/arch of library built. For the build script, using D would be ideal since we can assume that it will be present on any system using this package.
+
+Finally, we would like to add a README.md for this project. Include a brief description of the project, and the standard information typically included in a README for an open source project, how to add the library to a project, an appropriate number of example of how to integrate and use the library, usage examples for the C and D API's, and contribution guidelines that include a note saying that any LLM based contributions must include the Prompt used to generate the contribution in the PROMPTS.txt file.
+
+---
+
+Start implementation
+
+(Followed the approved plan above to implement the full package: hand-translated
+`etc.c.zlibng` `.di` C bindings of the new zlib-ng API; the D-native `zlibng`
+wrapper with a `Result` type, one-shot compress/uncompress, streaming
+Deflator/Inflator contexts, Adler-32/CRC-32 checksums, and a RAII GzFile API;
+the `buildscripts/build_zlibng.d` CMake build orchestrator with system-library
+reuse and `.build-stamp` caching; dub.sdl wiring; runnable examples; and this
+README.)
+
