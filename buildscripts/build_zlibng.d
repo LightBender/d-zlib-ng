@@ -3,6 +3,7 @@
  *
  * Run by dub as a pre-generate step (see dub.sdl). Responsibilities:
  * $(UL
+ *   $(LI Ensure the vendored zlib-ng git submodule is initialized and checked out.)
  *   $(LI Detect the target OS/architecture (honouring dub's `$DUB_ARCH`).)
  *   $(LI Reuse a system zlib-ng static library when one is available for the
  *        target, instead of rebuilding.)
@@ -55,11 +56,8 @@ int main()
     }
 
     const zngDir = buildPath(root, "zlib-ng");
-    if (!exists(buildPath(zngDir, "CMakeLists.txt")))
-    {
-        log("error: zlib-ng submodule not found. Run: git submodule update --init");
+    if (!ensureSubmodule(root, zngDir))
         return 1;
-    }
 
     const os = detectOS();
     const arch = detectArch();
@@ -112,6 +110,67 @@ int main()
     log("       ensure CMake and a C toolchain are installed and, for cross builds,");
     log("       that the appropriate cross-compiler is available.");
     return 1;
+}
+
+/**
+ * Ensures the vendored zlib-ng git submodule is present and checked out.
+ *
+ * If `zlib-ng/CMakeLists.txt` is already available, this is a no-op. Otherwise
+ * it runs `git submodule update --init --recursive` for the submodule path.
+ * Returns `true` when the sources are ready, `false` on failure.
+ */
+bool ensureSubmodule(string root, string zngDir)
+{
+    const marker = buildPath(zngDir, "CMakeLists.txt");
+    if (exists(marker))
+        return true;
+
+    log("zlib-ng submodule is not initialized; running git submodule update --init");
+
+    if (findInPath("git") is null)
+    {
+        log("error: git was not found on PATH; cannot initialize the zlib-ng submodule.");
+        log("       Install git, then re-run, or initialize manually:");
+        log("         git submodule update --init --recursive zlib-ng");
+        return false;
+    }
+
+    // Prefer a scoped update of just this submodule; fall back to a full init
+    // if the path is not yet registered (e.g. shallow clones / partial checkouts).
+    auto scoped = tryRun([
+        "git", "-C", root, "submodule", "update", "--init", "--recursive", "zlib-ng",
+    ]);
+    if ((!scoped.ran || scoped.status != 0) && !exists(marker))
+    {
+        log("scoped submodule update failed; retrying full submodule init");
+        if (scoped.output.length)
+            log(scoped.output.strip);
+        scoped = tryRun([
+            "git", "-C", root, "submodule", "update", "--init", "--recursive",
+        ]);
+    }
+
+    if (!scoped.ran || scoped.status != 0)
+    {
+        log("error: failed to initialize the zlib-ng git submodule.");
+        if (scoped.output.length)
+            log(scoped.output.strip);
+        log("       Run manually from the package root:");
+        log("         git submodule update --init --recursive zlib-ng");
+        return false;
+    }
+
+    if (!exists(marker))
+    {
+        log("error: zlib-ng submodule is still missing after git submodule update.");
+        log("       Ensure .gitmodules points at zlib-ng and that the repository");
+        log("       was cloned with submodule support, then re-run:");
+        log("         git submodule update --init --recursive zlib-ng");
+        return false;
+    }
+
+    log("zlib-ng submodule initialized: ", zngDir.relativePath(root));
+    return true;
 }
 
 string detectOS()
