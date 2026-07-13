@@ -3,14 +3,16 @@
  *
  * Run by dub as a pre-generate step (see dub.sdl). Responsibilities:
  * $(UL
- *   $(LI Ensure the vendored zlib-ng git submodule is initialized and checked out.)
+ *   $(LI Ensure zlib-ng sources are available: git submodule when possible,
+ *        otherwise download the pinned commit (needed for DUB dependency installs
+ *        that are not git checkouts).)
  *   $(LI Detect the target OS/architecture (honouring dub's `$DUB_ARCH`).)
  *   $(LI Reuse a system zlib-ng static library when one is available for the
  *        target, instead of rebuilding.)
- *   $(LI Compute a build stamp from the zlib-ng submodule commit, this script,
+ *   $(LI Compute a build stamp from the zlib-ng source commit, this script,
  *        the toolchain, and any reused system library, and skip work when the
  *        stamp is unchanged.)
- *   $(LI Otherwise build a static library from the submodule with zlib-ng's own
+ *   $(LI Otherwise build a static library from the sources with zlib-ng's own
  *        CMake build.)
  * )
  *
@@ -32,6 +34,11 @@ import std.stdio;
 import std.string : strip, splitLines, toLower;
 
 enum logPrefix = "[build_zlibng] ";
+
+// Keep in sync with the zlib-ng git submodule commit in this repository.
+// Used when the package is installed without a git checkout (e.g. via DUB).
+enum zlibNgPinnedCommit = "12731092979c6d07f42da27da673a9f6c7b13586";
+enum zlibNgRepoUrl = "https://github.com/zlib-ng/zlib-ng";
 
 void log(Args...)(Args args)
 {
@@ -57,9 +64,6 @@ int main()
     }
 
     const zngDir = buildPath(root, "zlib-ng");
-    if (!ensureSubmodule(root, zngDir))
-        return 1;
-
     const os = detectOS();
     const arch = detectArch();
     const osArch = os ~ "-" ~ arch;
@@ -76,6 +80,18 @@ int main()
 
     // Prefer an already-installed system library for the target architecture.
     const sys = detectSystemLibrary(os, arch);
+
+    // Sources are only required when building from source. DUB dependency
+    // installs are usually not git repositories, so submodule init alone fails.
+    if (!hasZlibNgSources(zngDir) && !sys.found)
+    {
+        if (!ensureZlibNgSources(root, zngDir))
+            return 1;
+    }
+    else if (!hasZlibNgSources(zngDir))
+    {
+        log("zlib-ng sources not present; reusing a system library instead of fetching sources.");
+    }
 
     const stamp = computeStamp(root, zngDir, os, arch, sys, cmake);
     if (exists(objPath) && exists(stampPath) && readText(stampPath).strip == stamp)
@@ -98,6 +114,9 @@ int main()
     }
 
     // 2. Build from source with zlib-ng's CMake build.
+    if (!hasZlibNgSources(zngDir) && !ensureZlibNgSources(root, zngDir))
+        return 1;
+
     if (buildWithCMake(root, zngDir, os, arch, isWindows, objPath, cmake))
     {
         if (!verifyObject(objPath, arch, isWindows))
@@ -113,65 +132,216 @@ int main()
     return 1;
 }
 
-/**
- * Ensures the vendored zlib-ng git submodule is present and checked out.
- *
- * If `zlib-ng/CMakeLists.txt` is already available, this is a no-op. Otherwise
- * it runs `git submodule update --init --recursive` for the submodule path.
- * Returns `true` when the sources are ready, `false` on failure.
- */
-bool ensureSubmodule(string root, string zngDir)
+/// True when the zlib-ng tree looks ready to configure with CMake.
+bool hasZlibNgSources(string zngDir)
 {
-    const marker = buildPath(zngDir, "CMakeLists.txt");
-    if (exists(marker))
+    return exists(buildPath(zngDir, "CMakeLists.txt"));
+}
+
+/**
+ * Ensures zlib-ng sources are present under `zngDir`.
+ *
+ * Order of attempts:
+ * $(OL
+ *   $(LI Already present (no-op).)
+ *   $(LI `git submodule update --init` when the package root is a git checkout.)
+ *   $(LI Download the pinned commit tarball from GitHub (DUB dependency installs).)
+ * )
+ */
+bool ensureZlibNgSources(string root, string zngDir)
+{
+    if (hasZlibNgSources(zngDir))
         return true;
 
-    log("zlib-ng submodule is not initialized; running git submodule update --init");
+    log("zlib-ng sources are not present; attempting to obtain them");
 
+    if (isGitRepo(root))
+    {
+        if (initGitSubmodule(root, zngDir) && hasZlibNgSources(zngDir))
+        {
+            log("zlib-ng submodule initialized: ", zngDir.relativePath(root));
+            return true;
+        }
+        log("git submodule initialization did not produce sources; trying download fallback");
+    }
+    else
+    {
+        log("package root is not a git repository (typical for DUB dependency installs)");
+    }
+
+    if (downloadPinnedSources(root, zngDir) && hasZlibNgSources(zngDir))
+    {
+        log("zlib-ng sources downloaded: ", zngDir.relativePath(root),
+                " @ ", zlibNgPinnedCommit);
+        return true;
+    }
+
+    log("error: could not obtain zlib-ng sources.");
+    log("       From a git checkout of this package, run:");
+    log("         git submodule update --init --recursive zlib-ng");
+    log("       Or ensure network access so the pinned sources can be downloaded from:");
+    log("         ", zlibNgRepoUrl, "/archive/", zlibNgPinnedCommit, ".tar.gz");
+    return false;
+}
+
+bool isGitRepo(string dir)
+{
+    if (findInPath("git") is null)
+        return false;
+    auto r = tryRun(["git", "-C", dir, "rev-parse", "--is-inside-work-tree"]);
+    return r.ran && r.status == 0 && r.output.strip == "true";
+}
+
+bool initGitSubmodule(string root, string zngDir)
+{
     if (findInPath("git") is null)
     {
-        log("error: git was not found on PATH; cannot initialize the zlib-ng submodule.");
-        log("       Install git, then re-run, or initialize manually:");
-        log("         git submodule update --init --recursive zlib-ng");
+        log("git was not found on PATH; skipping submodule initialization");
         return false;
     }
 
-    // Prefer a scoped update of just this submodule; fall back to a full init
-    // if the path is not yet registered (e.g. shallow clones / partial checkouts).
+    log("running git submodule update --init --recursive zlib-ng");
     auto scoped = tryRun([
         "git", "-C", root, "submodule", "update", "--init", "--recursive", "zlib-ng",
     ]);
-    if ((!scoped.ran || scoped.status != 0) && !exists(marker))
+    if (hasZlibNgSources(zngDir))
+        return true;
+
+    if (scoped.output.length)
+        log(scoped.output.strip);
+
+    log("scoped submodule update failed; retrying full submodule init");
+    auto full = tryRun([
+        "git", "-C", root, "submodule", "update", "--init", "--recursive",
+    ]);
+    if (hasZlibNgSources(zngDir))
+        return true;
+
+    if (full.output.length)
+        log(full.output.strip);
+    return false;
+}
+
+/**
+ * Downloads the pinned zlib-ng commit as a GitHub archive and extracts it into
+ * `zngDir`. Used when the package is not a git checkout (DUB registry/path
+ * dependency installs without submodules).
+ */
+bool downloadPinnedSources(string root, string zngDir)
+{
+    const curl = findInPath("curl");
+    const tar = findInPath("tar");
+    if (curl is null || tar is null)
     {
-        log("scoped submodule update failed; retrying full submodule init");
-        if (scoped.output.length)
-            log(scoped.output.strip);
-        scoped = tryRun([
-            "git", "-C", root, "submodule", "update", "--init", "--recursive",
+        log("error: curl and tar are required to download zlib-ng sources, but one or both are missing.");
+        return false;
+    }
+
+    const url = zlibNgRepoUrl ~ "/archive/" ~ zlibNgPinnedCommit ~ ".tar.gz";
+    const workDir = buildPath(root, "build", "zlib-ng-fetch");
+    const archive = buildPath(workDir, "zlib-ng-" ~ zlibNgPinnedCommit ~ ".tar.gz");
+    const extractDir = buildPath(workDir, "extract");
+    bool ok = false;
+
+    try
+    {
+        if (exists(workDir))
+            rmdirRecurse(workDir);
+        mkdirRecurse(extractDir);
+
+        log("downloading ", url);
+        auto dl = tryRun([
+            curl, "-fsSL", "--retry", "3", "--retry-delay", "1",
+            "-o", archive, url,
         ]);
-    }
+        if (!dl.ran || dl.status != 0 || !exists(archive))
+        {
+            log("error: failed to download zlib-ng sources from GitHub.");
+            if (dl.output.length)
+                log(dl.output.strip);
+        }
+        else
+        {
+            log("extracting archive");
+            auto ex = tryRun([tar, "-xzf", archive, "-C", extractDir]);
+            if (!ex.ran || ex.status != 0)
+            {
+                log("error: failed to extract zlib-ng archive.");
+                if (ex.output.length)
+                    log(ex.output.strip);
+            }
+            else
+            {
+                // GitHub archives extract to "<repo>-<commit>/".
+                string unpacked;
+                foreach (de; dirEntries(extractDir, SpanMode.shallow))
+                {
+                    if (de.isDir && exists(buildPath(de.name, "CMakeLists.txt")))
+                    {
+                        unpacked = de.name;
+                        break;
+                    }
+                }
+                if (unpacked.length == 0)
+                {
+                    log("error: extracted archive did not contain a zlib-ng source tree.");
+                }
+                else if (exists(zngDir) && hasZlibNgSources(zngDir))
+                {
+                    ok = true;
+                }
+                else
+                {
+                    if (exists(zngDir))
+                        rmdirRecurse(zngDir);
 
-    if (!scoped.ran || scoped.status != 0)
+                    // Prefer rename; fall back to recursive copy across devices/volumes.
+                    try
+                    {
+                        rename(unpacked, zngDir);
+                    }
+                    catch (Exception)
+                    {
+                        mkdirRecurse(zngDir);
+                        foreach (de; dirEntries(unpacked, SpanMode.depth))
+                        {
+                            const rel = de.name.relativePath(unpacked);
+                            const dest = buildPath(zngDir, rel);
+                            if (de.isDir)
+                                mkdirRecurse(dest);
+                            else
+                            {
+                                mkdirRecurse(dirName(dest));
+                                copy(de.name, dest);
+                            }
+                        }
+                    }
+                    ok = hasZlibNgSources(zngDir);
+                }
+            }
+        }
+    }
+    catch (Exception e)
     {
-        log("error: failed to initialize the zlib-ng git submodule.");
-        if (scoped.output.length)
-            log(scoped.output.strip);
-        log("       Run manually from the package root:");
-        log("         git submodule update --init --recursive zlib-ng");
-        return false;
+        log("error: exception while fetching zlib-ng sources: ", e.msg);
+        ok = false;
     }
 
-    if (!exists(marker))
+    silentRemoveTree(workDir);
+    return ok;
+}
+
+/// Best-effort recursive directory removal; ignores errors.
+void silentRemoveTree(string path) nothrow
+{
+    try
     {
-        log("error: zlib-ng submodule is still missing after git submodule update.");
-        log("       Ensure .gitmodules points at zlib-ng and that the repository");
-        log("       was cloned with submodule support, then re-run:");
-        log("         git submodule update --init --recursive zlib-ng");
-        return false;
+        if (exists(path))
+            rmdirRecurse(path);
     }
-
-    log("zlib-ng submodule initialized: ", zngDir.relativePath(root));
-    return true;
+    catch (Exception)
+    {
+    }
 }
 
 string detectOS()
@@ -312,8 +482,20 @@ string computeStamp(string root, string zngDir, string os, string arch, SystemLi
 
 string gitHead(string dir)
 {
-    auto r = execute(["git", "-C", dir, "rev-parse", "HEAD"]);
-    return r.status == 0 ? r.output.strip : "unknown";
+    if (findInPath("git") !is null)
+    {
+        auto r = execute(["git", "-C", dir, "rev-parse", "HEAD"]);
+        if (r.status == 0)
+        {
+            const sha = r.output.strip;
+            if (sha.length)
+                return sha;
+        }
+    }
+    // Downloaded (non-git) source trees use the pinned commit identity.
+    if (hasZlibNgSources(dir))
+        return zlibNgPinnedCommit;
+    return "unknown";
 }
 
 string hashFiles(string[] paths)
